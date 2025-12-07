@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI 翻译助手</title>
+    <style>
+        body { font-family: Arial, sans-serif; margin: 20px; background-color: #f4f4f9; }
+        .container { max-width: 800px; margin: auto; background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
+        h1 { color: #333; border-bottom: 2px solid #eee; padding-bottom: 10px; }
+        textarea { width: 100%; min-height: 150px; padding: 10px; margin-bottom: 10px; border: 1px solid #ccc; border-radius: 4px; box-sizing: border-box; resize: vertical; }
+        button { padding: 10px 15px; background-color: #007bff; color: white; border: none; border-radius: 4px; cursor: pointer; transition: background-color 0.3s; }
+        button:hover { background-color: #0056b3; }
+        /* 保持 pre-wrap 样式以显示服务器返回的换行和格式 */
+        #output { border: 1px solid #ddd; padding: 15px; margin-top: 20px; background-color: #fff; white-space: pre-wrap; min-height: 100px; border-radius: 4px; }
+        .status { margin-top: 10px; font-weight: bold; color: #555; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h1>翻译助手 (SSE Stream)</h1>
+
+    <div class="status" id="status">状态: 未连接</div>
+
+    <h2>输入PRD/需求/设计文档</h2>
+    <textarea id="user_input" placeholder="请粘贴您的产品需求文档（PRD）或长文本需求..."></textarea>
+
+    <button onclick="startStream()">开始翻译 (POST SSE)</button>
+
+    <h2>翻译结果</h2>
+    <div id="output"></div>
+</div>
+
+<script>
+    const API_URL = 'http://localhost:8000/api/v1/agent/chat/translate/stream';
+    const sessionId = 'sse_session_' + Math.random().toString(36).substring(2, 9);
+
+    const outputElement = document.getElementById('output');
+    const statusElement = document.getElementById('status');
+    const inputElement = document.getElementById('user_input');
+
+    inputElement.value = "我们需要一个智能推荐功能,提升用户停留时长，要求在下周一交付。";
+
+    function processSSEChunk(text) {
+        const lines = text.split('\n');
+
+        for (const line of lines) {
+            if (line.startsWith('data:')) {
+                let data = line.substring(5).trim();
+
+                if (data === '[DONE]') {
+                    statusElement.textContent = '状态: 翻译完成 ';
+                    return;
+                }
+
+                try {
+                    const json = JSON.parse(data);
+
+                    if (json.error) {
+                         outputElement.innerHTML += `<div style="color: red;">错误: ${json.error}</div>`;
+                         return;
+                    }
+                    const content = json.content || '';
+                    if (content) {
+                        outputElement.textContent += content;
+                    }
+                } catch (e) {
+                    outputElement.textContent += data;
+                }
+            }
+        }
+    }
+
+
+    async function startStream() {
+        outputElement.textContent = '';
+        statusElement.textContent = '状态: 连接中...';
+
+        const userInput = inputElement.value;
+        if (!userInput.trim()) {
+            statusElement.textContent = '状态: 请输入内容!';
+            return;
+        }
+
+        const payload = {
+            session_id: sessionId,
+            user_input: userInput
+        };
+
+        try {
+            const response = await fetch(API_URL, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Accept': 'text/event-stream'
+                },
+                body: JSON.stringify(payload)
+            });
+
+            if (!response.ok) {
+                const errorText = await response.text();
+                statusElement.textContent = `状态: 请求失败 (${response.status})`;
+                outputElement.textContent = `服务器错误信息: ${errorText}`;
+                return;
+            }
+
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder('utf-8');
+            let buffer = '';
+            statusElement.textContent = '状态: 正在接收数据...';
+
+            while (true) {
+                const { done, value } = await reader.read();
+                if (done) {
+                    break;
+                }
+                buffer += decoder.decode(value, { stream: true });
+                let messages = buffer.split('\n\n');
+                buffer = ''
+                for (const message of messages) {
+                    processSSEChunk(message);
+                }
+                outputElement.scrollTop = outputElement.scrollHeight;
+            }
+
+            statusElement.textContent = '状态: 翻译完成';
+
+        } catch (error) {
+            console.error('Fetch error:', error);
+            statusElement.textContent = `状态: 连接错误: ${error.message}`;
+            outputElement.textContent = `连接失败，请检查服务器是否运行在 ${API_URL}`;
+        }
+    }
+</script>
+
+</body>
+</html>
